@@ -1,66 +1,106 @@
+from pathlib import Path
 import ollama
+
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 
-# Load embedding model
+# ======================================================
+# Project Paths
+# ======================================================
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+VECTOR_DB = BASE_DIR / "vectordb"
+
+# ======================================================
+# Embedding Model
+# ======================================================
+
 embeddings = HuggingFaceEmbeddings(
-    model_name="all-MiniLM-L6-v2"
+    model_name="sentence-transformers/all-MiniLM-L6-v2"
 )
 
-# Load vector database
+# ======================================================
+# Load Vector Database
+# ======================================================
+
 db = Chroma(
-    persist_directory="vectordb",
+    persist_directory=str(VECTOR_DB),
     embedding_function=embeddings
 )
 
-print("\n===== PersonalGPT =====")
+retriever = db.as_retriever(
+    search_type="mmr",
+    search_kwargs={
+        "k": 5,
+        "fetch_k": 20
+    }
+)
+
+print("=" * 70)
+print("               PersonalGPT")
+print("=" * 70)
+print("Vector DB :", VECTOR_DB)
+print("Documents :", db._collection.count())
+print("=" * 70)
 print("Type 'exit' to quit.\n")
 
 while True:
 
-    q = input("You: ")
+    question = input("You: ").strip()
 
-    if q.lower() == "exit":
+    if question.lower() == "exit":
         break
 
-    # Retrieve relevant chunks
-    docs_with_score = db.similarity_search_with_score(
-        q,
-        k=5
+    # --------------------------------------------------
+    # Retrieve Relevant Documents
+    # --------------------------------------------------
+
+    docs = retriever.invoke(question)
+
+    if not docs:
+        print("\nAssistant:\n")
+        print("I don't know based on the uploaded documents.\n")
+        continue
+
+    context = "\n\n".join(doc.page_content for doc in docs)
+
+    sources = sorted(
+        list(
+            set(
+                doc.metadata.get("source", "Unknown")
+                for doc in docs
+            )
+        )
     )
 
-    context = ""
-    sources = []
-
-    for doc, score in docs_with_score:
-        context += doc.page_content + "\n\n"
-        sources.append(doc.metadata["source"])
-
-    sources = list(set(sources))
-
     prompt = f"""
-You are a helpful AI assistant.
+You are PersonalGPT.
 
-Answer ONLY from the provided context.
-If the answer is not present in the context, say:
+You answer questions ONLY using the CONTEXT below.
 
-"I don't know based on the uploaded documents."
+Rules:
+- Do NOT use outside knowledge.
+- If the answer exists in the context, answer clearly.
+- If possible, mention Article numbers, Acts, Sections or important points.
+- If the answer does not exist in the context, reply exactly:
 
------------------------
+I don't know based on the uploaded documents.
+
+========================
 CONTEXT
------------------------
+========================
 
 {context}
 
------------------------
+========================
 QUESTION
------------------------
+========================
 
-{q}
+{question}
 
------------------------
+========================
 ANSWER
------------------------
+========================
 """
 
     try:
@@ -70,7 +110,11 @@ ANSWER
             messages=[
                 {
                     "role": "system",
-                    "content": "Answer only from context."
+                    "content": (
+                        "You are a helpful assistant. "
+                        "Answer ONLY using the supplied context. "
+                        "If the answer is present in the context, never say you don't know."
+                    )
                 },
                 {
                     "role": "user",
@@ -78,20 +122,23 @@ ANSWER
                 }
             ],
             options={
-                "temperature": 0.2
+                "temperature": 0,
+                "top_p": 0.9,
+                "num_predict": 512
             }
         )
 
-        answer = response["message"]["content"]
+        answer = response["message"]["content"].strip()
 
         print("\nAssistant:\n")
         print(answer)
 
         print("\nSources:")
-        for source in sources:
-            print("-", source)
+        for src in sources:
+            print(f"- {src}")
 
-        print("\n" + "="*60 + "\n")
+        print("\n" + "=" * 70 + "\n")
 
     except Exception as e:
-        print("\nError:", e)
+        print("\nError:")
+        print(e)
